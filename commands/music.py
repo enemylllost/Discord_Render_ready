@@ -364,6 +364,130 @@ def setup(client: discord.Client) -> None:
             )
             await interaction.followup.send(f"❌ Ошибка: {error}", ephemeral=True)
 
+
+    async def play_local_sound_file(
+        voice_client: discord.VoiceClient,
+        sound_path: Path,
+    ) -> None:
+        """Play one local file and wait until FFmpeg playback finishes."""
+        loop = asyncio.get_running_loop()
+        finished = asyncio.Event()
+        playback_errors: list[Exception] = []
+
+        def after_play(error: Exception | None) -> None:
+            if error is not None:
+                playback_errors.append(error)
+            loop.call_soon_threadsafe(finished.set)
+
+        source = discord.PCMVolumeTransformer(
+            discord.FFmpegPCMAudio(
+                str(sound_path),
+                executable=FFMPEG_PATH,
+                options="-vn",
+            ),
+            volume=0.5,
+        )
+
+        voice_client.play(source, after=after_play)
+        await finished.wait()
+
+        if playback_errors:
+            raise RuntimeError(
+                f"Ошибка воспроизведения файла {sound_path.name}: {playback_errors[0]}"
+            )
+
+    @client.tree.command(
+        name="sounds",
+        description="Проиграть по очереди все звуки из папки sounds",
+    )
+    @app_commands.checks.cooldown(1, 10)
+    async def sounds(interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            if interaction.guild is None:
+                raise RuntimeError("Команда доступна только на сервере Discord.")
+
+            member = interaction.user
+            if not isinstance(member, discord.Member) or member.voice is None:
+                raise RuntimeError(
+                    "Сначала зайди в голосовой канал, а затем вызови /sounds."
+                )
+
+            channel = member.voice.channel
+            if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)):
+                raise RuntimeError("Не удалось определить твой голосовой канал.")
+
+            bot_member = interaction.guild.me
+            if bot_member is None:
+                raise RuntimeError("Не удалось получить участника бота.")
+
+            permissions = channel.permissions_for(bot_member)
+            if not permissions.connect or not permissions.speak:
+                raise PermissionError(
+                    "Боту нужны права Connect и Speak в этом голосовом канале."
+                )
+
+            sounds_dir = BASE_DIR / "sounds"
+            supported_extensions = {".mp3", ".wav", ".ogg", ".m4a", ".flac"}
+            sound_files = sorted(
+                (
+                    path for path in sounds_dir.iterdir()
+                    if path.is_file() and path.suffix.lower() in supported_extensions
+                ),
+                key=lambda path: path.name.casefold(),
+            ) if sounds_dir.is_dir() else []
+
+            if not sound_files:
+                raise RuntimeError(
+                    f"В папке {sounds_dir} не найдено аудиофайлов "
+                    f"({', '.join(sorted(supported_extensions))})."
+                )
+
+            voice_client = await connect_voice(channel)
+            if voice_client.is_playing() or voice_client.is_paused():
+                raise RuntimeError(
+                    "Сейчас уже воспроизводится другое аудио. Сначала используй /stop."
+                )
+
+            logger.info(
+                "/sounds запущена: user=%s, guild=%s, channel=%s, files=%s",
+                interaction.user.id, interaction.guild.id, channel.id, len(sound_files),
+            )
+            await interaction.followup.send(
+                f"🔊 Начинаю воспроизведение **{len(sound_files)}** звуков "
+                f"в канале **{channel.name}**. Порядок — по имени файла.",
+                ephemeral=True,
+            )
+
+            for index, sound_path in enumerate(sound_files, start=1):
+                logger.info(
+                    "Локальный звук %s/%s: %s (guild=%s, channel=%s)",
+                    index, len(sound_files), sound_path.name,
+                    interaction.guild.id, channel.id,
+                )
+                await play_local_sound_file(voice_client, sound_path)
+
+            logger.info(
+                "/sounds завершена: user=%s, guild=%s, files=%s",
+                interaction.user.id, interaction.guild.id, len(sound_files),
+            )
+            await interaction.followup.send(
+                f"✅ Все **{len(sound_files)}** звуков воспроизведены!",
+                ephemeral=True,
+            )
+
+        except Exception as error:
+            logger.exception(
+                "Ошибка команды /sounds: user=%s, guild=%s",
+                interaction.user.id,
+                interaction.guild.id if interaction.guild else None,
+            )
+            await interaction.followup.send(
+                f"❌ Не удалось воспроизвести звуки: {error}",
+                ephemeral=True,
+            )
+
     @client.tree.command(
         name="play",
         description="Воспроизвести звук в твоём голосовом канале",
