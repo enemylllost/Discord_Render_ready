@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: discord-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TOKEN_BOT
+        sync: false
+      - key: TOKEN_WEBHOOK
+        sync: false
+      - key: TOKEN_AI
+        sync: false
+      - key: VOICE_ID
+        sync: false
+      - key: AI_USERS
+        sync: false
+      - key: USERS
+        sync: false
+      - key: FFMPEG_PATH
+        value: /usr/bin/ffmpeg
